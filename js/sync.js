@@ -12,7 +12,10 @@
 window.App = window.App || {};
 
 (function (App) {
-    const DEFAULT_SYNC_URL = "https://tarefas.2-29-212-239.sslip.io";
+    const GITHUB_OWNER = "samuelafs333";
+    const GITHUB_REPO = "planilha-tarefas-dados";
+    const GITHUB_PATH = "state.json";
+    const GITHUB_API = "https://api.github.com";
     const TOKEN_KEY = "planilha_sync_token";
     const URL_KEY = "planilha_sync_url";
     const LAST_SYNC_KEY = "planilha_sync_updated_at";
@@ -26,9 +29,7 @@ window.App = window.App || {};
     let isPushing = false;
     let applyingRemote = false;
 
-    function getSyncUrl() {
-        return (localStorage.getItem(URL_KEY) || DEFAULT_SYNC_URL).replace(/\/+$/, "");
-    }
+    function getSyncUrl() { return GITHUB_API; }
     function getToken() {
         return (localStorage.getItem(TOKEN_KEY) || "").trim();
     }
@@ -67,7 +68,7 @@ window.App = window.App || {};
             return;
         }
         if (status === "syncing") {
-            btn.title = "Sincronizando com a VPS...";
+            btn.title = "Sincronizando com o GitHub...";
             if (label) label.textContent = "Sync...";
         } else if (status === "error") {
             btn.title = "Erro na sincronização — tentando de novo automaticamente. Clique para verificar o token";
@@ -78,7 +79,7 @@ window.App = window.App || {};
             btn.style.color = "#f59e0b";
             if (label) label.textContent = "Sync…";
         } else {
-            btn.title = `Sincronizado com VPS / WhatsApp / Obsidian${lastOkLabel()} — clique para gerenciar`;
+            btn.title = `Sincronizado com o GitHub${lastOkLabel()} — clique para gerenciar`;
             btn.style.color = "#10b981";
             if (label) label.textContent = "Sync ✓";
         }
@@ -178,14 +179,30 @@ window.App = window.App || {};
         );
     }
 
+    let remoteSha = null;
+    function b64DecodeUtf8(b64) {
+        const bin = atob(String(b64 || "").replace(/\s/g, ""));
+        const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+        return new TextDecoder().decode(bytes);
+    }
+    function b64EncodeUtf8(text) {
+        const bytes = new TextEncoder().encode(text);
+        let bin = "";
+        bytes.forEach((b) => { bin += String.fromCharCode(b); });
+        return btoa(bin);
+    }
     async function fetchRemote() {
-        const res = await fetch(`${getSyncUrl()}/api/state`, {
-            method: "GET",
-            headers: { Authorization: `Bearer ${getToken()}` },
+        const res = await fetch(`${GITHUB_API}/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${GITHUB_PATH}`, {
+            headers: { Authorization: `Bearer ${getToken()}`, Accept: "application/vnd.github+json" },
             cache: "no-store"
         });
+        if (res.status === 404) { remoteSha = null; return { state: null, updatedAt: "" }; }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
+        const data = await res.json();
+        remoteSha = data.sha || null;
+        let parsed = null;
+        try { parsed = JSON.parse(b64DecodeUtf8(data.content)); } catch (_) {}
+        return { state: parsed && parsed.state ? parsed.state : parsed, updatedAt: (parsed && parsed.updatedAt) || data.sha || "" };
     }
 
     function applyMerged(merged) {
@@ -217,17 +234,25 @@ window.App = window.App || {};
             }
 
             App.state._syncUpdatedAt = new Date().toISOString();
-            const res = await fetch(`${getSyncUrl()}/api/state`, {
+            const payload = { state: App.state, updatedAt: App.state._syncUpdatedAt };
+            const body = {
+                message: "sync: atualizar estado da planilha",
+                content: b64EncodeUtf8(JSON.stringify(payload))
+            };
+            if (remoteSha) body.sha = remoteSha;
+            const res = await fetch(`${GITHUB_API}/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${GITHUB_PATH}`, {
                 method: "PUT",
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bearer ${getToken()}`
+                    Authorization: `Bearer ${getToken()}`,
+                    Accept: "application/vnd.github+json"
                 },
-                body: JSON.stringify({ state: App.state })
+                body: JSON.stringify(body)
             });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
-            if (data && data.updatedAt) localStorage.setItem(LAST_SYNC_KEY, data.updatedAt);
+            if (data && data.content && data.content.sha) remoteSha = data.content.sha;
+            localStorage.setItem(LAST_SYNC_KEY, payload.updatedAt);
             setDirty(false);
             markOk();
             updateSyncButtonUI("ok");
@@ -291,8 +316,8 @@ window.App = window.App || {};
     async function openSyncConfig() {
         const currentToken = getToken();
         const msg = currentToken
-            ? "Sincronização ativa com a VPS.\n\nCole um novo token para atualizar, clique em OK com o atual para sincronizar agora, ou apague tudo e clique em OK para desconectar:"
-            : "Cole o Token de Sincronização da sua VPS para conectar este navegador ao WhatsApp e ao Obsidian:";
+            ? "Sincronização ativa com o GitHub (repositório privado de dados).\n\nCole um novo token para atualizar, clique em OK com o atual para sincronizar agora, ou apague tudo e clique em OK para desconectar:"
+            : "Cole o token do GitHub (fine-grained, só com permissão de leitura/escrita de conteúdo no repositório privado planilha-tarefas-dados):";
 
         const input = window.prompt(msg, currentToken);
         if (input === null) return;
@@ -308,7 +333,7 @@ window.App = window.App || {};
         }
 
         localStorage.setItem(TOKEN_KEY, trimmed);
-        localStorage.setItem(URL_KEY, DEFAULT_SYNC_URL);
+        localStorage.removeItem(URL_KEY);
         localStorage.removeItem(LAST_SYNC_KEY);
 
         // Primeira conexão: mescla local + remoto (nada é descartado) e envia o resultado.
@@ -317,7 +342,7 @@ window.App = window.App || {};
         if (App.ui) {
             App.ui.toast(
                 ok
-                    ? "Conectado à VPS! Suas tarefas agora sincronizam com WhatsApp e Obsidian."
+                    ? "Conectado ao GitHub! Suas tarefas agora sincronizam pelo repositório privado."
                     : "Não foi possível conectar. Verifique o token e tente novamente.",
                 { type: ok ? "success" : "error", duration: 5000 }
             );
