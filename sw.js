@@ -1,4 +1,4 @@
-const CACHE_NAME = 'planilha-tarefas-v4.3';
+const CACHE_NAME = 'planilha-tarefas-v4.4';
 const STATIC_ASSETS = [
     './',
     './index.html',
